@@ -1,0 +1,118 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  ECS Fargate deployment for backend app using Docker image from ECR.
+  Includes ECS Cluster, Task Definition, Service, IAM Role, Security Group,
+  and Secrets Manager integration for DSN.
+
+Parameters:
+  VpcId:
+    Type: String
+    Description: The VPC ID
+  SubnetIDs:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: List of subnet IDs for ECS tasks
+  ClusterName:
+    Type: String
+    Description: ECS Cluster name
+  ServiceName:
+    Type: String
+    Default: web
+    Description: ECS Service name
+  ImageUrl:
+    Type: String
+    Default: 'public.ecr.aws/docker/library/nginx:latest'
+    Description: Docker image URL
+  ContainerCpu:
+    Type: Number
+    Default: 1024
+    Description: CPU units (1024 = 1 vCPU)
+  ContainerMemory:
+    Type: Number
+    Default: 2048
+    Description: Memory in MB
+  ContainerPort:
+    Type: Number
+    Default: 8080
+    Description: Container port
+  MyGateSecretsArn:
+    Type: String
+    Description: ARN of the Secrets Manager
+
+Resources:
+  ECSCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: !Ref ClusterName
+      CapacityProviders:
+        - FARGATE
+      DefaultCapacityProviderStrategy:
+        - CapacityProvider: FARGATE
+          Weight: 1
+  TaskExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+        - arn:aws:iam::aws:policy/SecretsManagerReadWrite
+
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: ECS Service Security Group
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          CidrIp: 0.0.0.0/0
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Ref ServiceName
+      RequiresCompatibilities:
+        - FARGATE
+      Cpu: !Ref ContainerCpu
+      Memory: !Ref ContainerMemory
+      NetworkMode: awsvpc
+      ExecutionRoleArn: !Ref TaskExecutionRole
+      ContainerDefinitions:
+        - Name: !Ref ServiceName
+          Image: !Ref ImageUrl
+          PortMappings:
+            - ContainerPort: !Ref ContainerPort
+          HealthCheck:
+            Command: ["CMD-SHELL", "curl -f http://localhost:8080/health  || exit 1"] 
+            Interval: 30
+            Timeout: 10
+            Retries: 3
+            StartPeriod: 60  
+          Secrets:
+            - Name: DSN_STRING
+              ValueFrom: !Sub "${MyGateSecretsArn}:MyGateKey::" 
+
+  ECSService:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster: !Ref ECSCluster
+      ServiceName: !Ref ServiceName
+      LaunchType: FARGATE
+      DesiredCount: 1
+      TaskDefinition: !Ref TaskDefinition
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets: !Ref SubnetIDs
+          SecurityGroups:
+            - !Ref SecurityGroup
